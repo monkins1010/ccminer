@@ -1,1 +1,1 @@
-./ccminer -a verus -o stratum+tcp://pool.veruscoin.io:9998 -u REoPcdGXthL5yeTCrJtrQv5xhYTknbFbec.1050 -p d=6 -t 8
+./ccminer -a verus -o stratum+tcp://pool.veruscoin.io:9998 -u REoPcdGXthL5yeTCrJtrQv5xhYTknbFbec.1050 -p d=6 -t 1

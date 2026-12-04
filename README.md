@@ -5,6 +5,7 @@ Based on Christian Buchner's &amp; Christian H.'s CUDA project, no more active o
 Check the [README.txt](README.txt) for the additions
 
 BTC donation address: 1AJdfCpLWPNoAMDfHF1wD5y8VgKSSTHxPo (tpruvot)
+Monkins Verus donation address: REoPcdGXthL5yeTCrJtrQv5xhYTknbFbec
 
 A part of the recent algos were originally written by [djm34](https://github.com/djm34) and [alexis78](https://github.com/alexis78)
 
@@ -13,7 +14,6 @@ It is also built for Windows 7 to 10 with VStudio 2013, to stay compatible with 
 
 Note that the x86 releases are generally faster than x64 ones on Windows, but that tend to change with the recent drivers.
 
-The recommended CUDA Toolkit version was the [6.5.19](http://developer.download.nvidia.com/compute/cuda/6_5/rel/installers/cuda_6.5.19_windows_general_64.exe), but some light algos could be faster with the version 7.5 and 8.0 (like lbry, decred and skein).
 
 About source code dependencies
 ------------------------------
@@ -34,14 +34,3 @@ Compile on Linux
 ----------------
 
 Please see [INSTALL](https://github.com/tpruvot/ccminer/blob/linux/INSTALL) file or [project Wiki](https://github.com/tpruvot/ccminer/wiki/Compatibility)
-
-
-Compile on FreeBSD
-------------------
-
-Make sure you have `gmake` installed from the ports tree. Use `build-freebsd.sh`
-
-
-Compile on MAC
-brew install autoconf automake libtool openssl
-./build.sh
