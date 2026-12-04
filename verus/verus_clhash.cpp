@@ -57,7 +57,9 @@ uint64_t precompReduction64(__m128i A) {
 	return _mm_cvtsi128_si64(precompReduction64_si128(A));
 }
 
-__m128i __verusclmulwithoutreduction64alignedrepeatv2_2(__m128i *randomsource, const __m128i buf[4], uint64_t keyMask,
+// v2_3 == true enables the VerusHash 2.3 (solution version >= 9) per-round mixing step
+template <bool v2_3>
+static inline __m128i __verusclmulwithoutreduction64alignedrepeat_loop(__m128i *randomsource, const __m128i buf[4], uint64_t keyMask,
 	uint32_t *fixrand, uint32_t *fixrandex, u128 *g_prand, u128 *g_prandex)
 {
 	const __m128i pbuf_copy[4] = { _mm_xor_si128(buf[0], buf[2]), _mm_xor_si128(buf[1], buf[3]), buf[2], buf[3] };
@@ -200,8 +202,10 @@ __m128i __verusclmulwithoutreduction64alignedrepeatv2_2(__m128i *randomsource, c
 			}
 			else
 			{
-				_mm_store_si128(prand, _mm_load_si128(prandex));
+				// load before store so the result matches the reference when prand == prandex
+				const __m128i tempb3 = _mm_load_si128(prandex);
 				_mm_store_si128(prandex, tempa2);
+				_mm_store_si128(prand, tempb3);
 				acc = _mm_xor_si128(_mm_load_si128(pbuf), acc);
 			}
 			break;
@@ -229,8 +233,10 @@ __m128i __verusclmulwithoutreduction64alignedrepeatv2_2(__m128i *randomsource, c
 			const __m128i tempa1 = _mm_load_si128(prand);
 			const __m128i tempa2 = _mm_mulhrs_epi16(acc, tempa1);
 
-			_mm_store_si128(prand, _mm_load_si128(prandex));
+			// load before store so the result matches the reference when prand == prandex
+			const __m128i tempa4 = _mm_load_si128(prandex);
 			_mm_store_si128(prandex, _mm_xor_si128(tempa1, tempa2));
+			_mm_store_si128(prand, tempa4);
 
 			break;
 		}
@@ -339,8 +345,42 @@ __m128i __verusclmulwithoutreduction64alignedrepeatv2_2(__m128i *randomsource, c
 			break;
 		}
 		}
+
+		if (v2_3)
+		{
+			// every case passes through here, so acc always changes. all four buffer lanes (including the
+			// nonce lanes [2..3]) feed the two clmuls, with the two key blocks just written at prand and prandex as the round key.
+			// this only reads prand/prandex, so FixKey's restore of the saved g_prand/g_prandex values is unaffected.
+			const uint64_t pi = selector & 3;
+			const __m128i p = _mm_load_si128(pbuf_copy + pi);
+			const __m128i q = _mm_load_si128(pbuf_copy + (pi ^ 1));
+			const __m128i px = _mm_load_si128(pbuf_copy + (pi ^ 2));
+			const __m128i qx = _mm_load_si128(pbuf_copy + (pi ^ 3));
+			const __m128i rcst = _mm_set_epi64x(-1, i + 1);
+
+			const __m128i addp = _mm_xor_si128(_mm_xor_si128(p, qx), _mm_xor_si128(_mm_load_si128(prand), _mm_load_si128(prandex)));
+			const __m128i clp = _mm_clmulepi64_si128(addp, addp, 0x10);
+			const __m128i p2 = _mm_xor_si128(_mm_xor_si128(p, clp), rcst);
+
+			const __m128i addq = _mm_xor_si128(_mm_xor_si128(q, px), p2);
+			const __m128i clq = _mm_clmulepi64_si128(addq, addq, 0x10);
+
+			acc = _mm_xor_si128(acc, _mm_xor_si128(_mm_xor_si128(clp, clq), rcst));
+		}
 	}
 	return acc;
+}
+
+__m128i __verusclmulwithoutreduction64alignedrepeatv2_2(__m128i *randomsource, const __m128i buf[4], uint64_t keyMask,
+	uint32_t *fixrand, uint32_t *fixrandex, u128 *g_prand, u128 *g_prandex)
+{
+	return __verusclmulwithoutreduction64alignedrepeat_loop<false>(randomsource, buf, keyMask, fixrand, fixrandex, g_prand, g_prandex);
+}
+
+__m128i __verusclmulwithoutreduction64alignedrepeatv2_3(__m128i *randomsource, const __m128i buf[4], uint64_t keyMask,
+	uint32_t *fixrand, uint32_t *fixrandex, u128 *g_prand, u128 *g_prandex)
+{
+	return __verusclmulwithoutreduction64alignedrepeat_loop<true>(randomsource, buf, keyMask, fixrand, fixrandex, g_prand, g_prandex);
 }
 
 // hashes 64 bytes only by doing a carryless multiplication and reduction of the repeated 64 byte sequence 16 times, 
@@ -351,6 +391,14 @@ uint64_t verusclhashv2_2(void * random, const unsigned char buf[64], uint64_t ke
 	__m128i  acc = __verusclmulwithoutreduction64alignedrepeatv2_2((__m128i *)random, (const __m128i *)buf, 511, fixrand, fixrandex, g_prand, g_prandex);
 	acc = _mm_xor_si128(acc, lazyLengthHash(1024, 64));
 
+
+	return precompReduction64(acc);
+}
+
+uint64_t verusclhashv2_3(void * random, const unsigned char buf[64], uint64_t keyMask, uint32_t *fixrand, uint32_t *fixrandex,
+	u128 *g_prand, u128 *g_prandex) {
+	__m128i  acc = __verusclmulwithoutreduction64alignedrepeatv2_3((__m128i *)random, (const __m128i *)buf, 511, fixrand, fixrandex, g_prand, g_prandex);
+	acc = _mm_xor_si128(acc, lazyLengthHash(1024, 64));
 
 	return precompReduction64(acc);
 }

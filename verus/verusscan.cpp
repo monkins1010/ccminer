@@ -144,7 +144,10 @@ extern "C" void inline Verus2hash(unsigned char *hash, unsigned char *curBuf, un
 	uint64_t intermediate;
 	memcpy(curBuf + 32, nonce, 15);  //copy the 15bytes nonce
 
-	intermediate = verusclhashv2_2(data_key, curBuf, 511, fixrand, fixrandex, g_prand, g_prandex);
+	if (version >= 9)  // SOLUTION_VERUSHHASH_V2_3
+		intermediate = verusclhashv2_3(data_key, curBuf, 511, fixrand, fixrandex, g_prand, g_prandex);
+	else
+		intermediate = verusclhashv2_2(data_key, curBuf, 511, fixrand, fixrandex, g_prand, g_prandex);
 		//FillExtra
 	__m128i fill2 = _mm_shuffle_epi8(_mm_loadl_epi64((u128 *)&intermediate), shuf2);
 	_mm_store_si128((u128 *)(&curBuf[32 + 16]), fill2);
