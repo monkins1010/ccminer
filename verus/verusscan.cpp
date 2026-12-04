@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "verus_clhash.h"
+#include "verus_multi.h"
 #include "uint256.h"
 //#include "hash.h"
 #include <miner.h>
@@ -45,6 +46,51 @@ static const int PROTOCOL_VERSION = 170002;
 static bool init[MAX_GPUS] = { 0 };
 
 static __thread uint32_t throughput = 0;
+
+#if VERUS_MULTI_AVAILABLE
+// Nonces a thread keeps in flight. Each costs a 9 KiB key copy, so the set of
+// two SMT threads has to stay inside the core's L2: default is what fits
+// there, between 8 and 24 (more gains nothing). VERUS_INFLIGHT overrides it,
+// VERUS_MULTI=0 turns the engine off.
+static int multi_in_flight()
+{
+	static int n = -1;
+	if (n < 0)
+	{
+		const char *off = getenv("VERUS_MULTI");
+		const char *env = getenv("VERUS_INFLIGHT");
+		if (env)
+			n = atoi(env);
+		else
+		{
+			const long l2 = sysconf(_SC_LEVEL2_CACHE_SIZE);
+#ifdef __aarch64__
+			// sysconf often reports no cache size on ARM, where L2 is small and shared
+			n = l2 > 0 ? (int)(l2 / (2 * 9152)) : 8;
+#else
+			n = l2 > 0 ? (int)(l2 / (2 * 9152)) : 16;
+#endif
+			n = n < 8 ? 8 : (n > 24 ? 24 : n);
+		}
+		if ((off && atoi(off) == 0) || n < 1 || n > VERUS_MULTI_MAX_IN_FLIGHT)
+			n = 0;
+	}
+	return n;
+}
+
+static VerusMulti *thread_multi()
+{
+	static __thread VerusMulti *vm = NULL;
+	static __thread bool tried = false;
+	if (!tried)
+	{
+		tried = true;
+		if (multi_in_flight())
+			vm = verus_multi_create(multi_in_flight());
+	}
+	return vm;
+}
+#endif
 
 
 
@@ -219,6 +265,37 @@ extern "C" int scanhash_verus(int thr_id, struct work *work, uint32_t max_nonce,
 
 	throughput = 1;
 	const uint32_t Htarg = ptarget[7];
+
+#if VERUS_MULTI_AVAILABLE
+	// many nonces in flight per thread, see verus_multi.h
+	if (VerusMulti *vm = thread_multi())
+	{
+		verus_multi_load(vm, blockhash_half, nonceSpace, data_key, version >= 9);
+		const uint64_t count = max_nonce ? max_nonce : 1;
+		const uint64_t nif = (uint64_t)verus_multi_in_flight(vm);
+		uint32_t digests[VERUS_MULTI_MAX_IN_FLIGHT][8];
+		uint64_t pos = 0;
+		do {
+			const int n = (int)(count - pos < nif ? count - pos : nif);
+			verus_multi_run(vm, (uint32_t)pos, n, digests);
+			for (int i = 0; i < n; i++)
+			{
+				if (digests[i][7] <= Htarg)
+				{
+					nonce_buf = (uint32_t)pos + i;
+					((uint32_t *)(&nonceSpace[11]))[0] = nonce_buf;
+					memcpy(vhash, digests[i], sizeof(vhash));
+					*hashes_done = (uint64_t)nonce_buf + 1;
+					goto found;
+				}
+			}
+			pos += n;
+			*hashes_done = pos;
+		} while (pos < count && !work_restart[thr_id].restart);
+		goto out;
+	}
+#endif
+
 	do {
 
 		*hashes_done = nonce_buf + throughput;
@@ -230,18 +307,7 @@ extern "C" int scanhash_verus(int thr_id, struct work *work, uint32_t max_nonce,
 
 
 		if (vhash[7] <= Htarg )
-		{
-			work->valid_nonces++;
-			memcpy(work->data, full_data, 140);
-			int nonce = work->valid_nonces - 1;
-			memcpy(work->extra, sol_data, 1347);
-			memcpy(work->extra + 1332, nonceSpace, 15);  //copy in the valid nonce 15 bytes to the solution part
-			bn_store_hash_target_ratio(vhash, work->target, work, nonce);
-
-			work->nonces[work->valid_nonces - 1] = ((uint32_t*)full_data)[NONCE_OFT];
-			//pdata[NONCE_OFT] = endiandata[NONCE_OFT] + 1;
-			goto out;
-		}
+			goto found;
 
 		if ((uint64_t)throughput + (uint64_t)nonce_buf >= (uint64_t)max_nonce) {
 
@@ -251,6 +317,17 @@ extern "C" int scanhash_verus(int thr_id, struct work *work, uint32_t max_nonce,
 
 	} while (!work_restart[thr_id].restart);
 
+	goto out;
+
+found:
+	work->valid_nonces++;
+	memcpy(work->data, full_data, 140);
+	memcpy(work->extra, sol_data, 1347);
+	memcpy(work->extra + 1332, nonceSpace, 15);  //copy in the valid nonce 15 bytes to the solution part
+	bn_store_hash_target_ratio(vhash, work->target, work, work->valid_nonces - 1);
+
+	work->nonces[work->valid_nonces - 1] = ((uint32_t*)full_data)[NONCE_OFT];
+	//pdata[NONCE_OFT] = endiandata[NONCE_OFT] + 1;
 
 out:
 	gettimeofday(&tv_end, NULL);
