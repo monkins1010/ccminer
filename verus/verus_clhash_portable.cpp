@@ -639,7 +639,9 @@ __m128i __verusclmulwithoutreduction64alignedrepeat_port2_1(__m128i *randomsourc
 	}
 	return acc;
 }
-__m128i __verusclmulwithoutreduction64alignedrepeat_port2_2(__m128i *randomsource, const __m128i buf[4], uint64_t keyMask, uint32_t * __restrict fixrand, 
+// v2_3 == true enables the VerusHash 2.3 (solution version >= 9) per-round mixing step
+template <bool v2_3>
+static inline __m128i __verusclmulwithoutreduction64alignedrepeat_port_loop(__m128i *randomsource, const __m128i buf[4], uint64_t keyMask, uint32_t * __restrict fixrand, 
 										uint32_t * __restrict fixrandex, __m128i *g_prand, __m128i *g_prandex)
 {
 	__m128i const *pbuf;
@@ -958,9 +960,41 @@ __m128i __verusclmulwithoutreduction64alignedrepeat_port2_2(__m128i *randomsourc
 		}
 		}
 
-   
+		if (v2_3)
+		{
+			// every case passes through here, so acc always changes. all four buffer lanes (including the
+			// nonce lanes [2..3]) feed the two clmuls, with the two key blocks just written at prand and prandex as the round key.
+			// this only reads prand/prandex, so FixKey's restore of the saved g_prand/g_prandex values is unaffected.
+			const uint64_t pi = selector & 3;
+			const __m128i p = _mm_load_si128_emu(pbuf_copy + pi);
+			const __m128i q = _mm_load_si128_emu(pbuf_copy + (pi ^ 1));
+			const __m128i px = _mm_load_si128_emu(pbuf_copy + (pi ^ 2));
+			const __m128i qx = _mm_load_si128_emu(pbuf_copy + (pi ^ 3));
+			const __m128i rcst = _mm_set_epi64x_emu(-1, i + 1);
+
+			const __m128i addp = _mm_xor_si128_emu(_mm_xor_si128_emu(p, qx), _mm_xor_si128_emu(_mm_load_si128_emu(prand), _mm_load_si128_emu(prandex)));
+			const __m128i clp = _mm_clmulepi64_si128_emu(addp, addp, 0x10);
+			const __m128i p2 = _mm_xor_si128_emu(_mm_xor_si128_emu(p, clp), rcst);
+
+			const __m128i addq = _mm_xor_si128_emu(_mm_xor_si128_emu(q, px), p2);
+			const __m128i clq = _mm_clmulepi64_si128_emu(addq, addq, 0x10);
+
+			acc = _mm_xor_si128_emu(acc, _mm_xor_si128_emu(_mm_xor_si128_emu(clp, clq), rcst));
+		}
 	}
 	return acc;
+}
+
+__m128i __verusclmulwithoutreduction64alignedrepeat_port2_2(__m128i *randomsource, const __m128i buf[4], uint64_t keyMask, uint32_t * __restrict fixrand, 
+										uint32_t * __restrict fixrandex, __m128i *g_prand, __m128i *g_prandex)
+{
+	return __verusclmulwithoutreduction64alignedrepeat_port_loop<false>(randomsource, buf, keyMask, fixrand, fixrandex, g_prand, g_prandex);
+}
+
+__m128i __verusclmulwithoutreduction64alignedrepeat_port2_3(__m128i *randomsource, const __m128i buf[4], uint64_t keyMask, uint32_t * __restrict fixrand, 
+										uint32_t * __restrict fixrandex, __m128i *g_prand, __m128i *g_prandex)
+{
+	return __verusclmulwithoutreduction64alignedrepeat_port_loop<true>(randomsource, buf, keyMask, fixrand, fixrandex, g_prand, g_prandex);
 }
 // hashes 64 bytes only by doing a carryless multiplication and reduction of the repeated 64 byte sequence 16 times, 
 // returning a 64 bit hash value
@@ -980,6 +1014,15 @@ uint64_t verusclhash_port2_2(void * random, const unsigned char buf[64], uint64_
     const __m128i * string = (const __m128i *) buf;
 
     __m128i  acc = __verusclmulwithoutreduction64alignedrepeat_port2_2(rs64, string, keyMask, fixrand, fixrandex, g_prand, g_prandex);
+    acc = _mm_xor_si128_emu(acc, lazyLengthHash_port(1024, 64));
+    return precompReduction64_port(acc);
+}
+uint64_t verusclhash_port2_3(void * random, const unsigned char buf[64], uint64_t keyMask, uint32_t *  __restrict fixrand, uint32_t * __restrict fixrandex,
+								 __m128i *g_prand, __m128i *g_prandex) {
+    __m128i * rs64 = (__m128i *)random;
+    const __m128i * string = (const __m128i *) buf;
+
+    __m128i  acc = __verusclmulwithoutreduction64alignedrepeat_port2_3(rs64, string, keyMask, fixrand, fixrandex, g_prand, g_prandex);
     acc = _mm_xor_si128_emu(acc, lazyLengthHash_port(1024, 64));
     return precompReduction64_port(acc);
 }
